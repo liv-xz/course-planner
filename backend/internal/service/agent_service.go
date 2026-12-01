@@ -96,7 +96,7 @@ func (s *AgentService) run(ctx context.Context, userID, sessionID int64, input s
 	if len(ragHits) > 0 {
 		parts := make([]string, 0, len(ragHits))
 		for _, h := range ragHits {
-			parts = append(parts, "【"+h.Title+"】"+h.Content)
+			parts = append(parts, "【"+ragCitation(h)+"】"+h.Content)
 		}
 		system += "\n\n参考知识：\n" + strings.Join(parts, "\n")
 	}
@@ -137,7 +137,18 @@ func (s *AgentService) run(ctx context.Context, userID, sessionID int64, input s
 			if len(invalid) > 0 {
 				emit("validation", map[string]any{"invalid_courses": invalid})
 			}
-			if !streaming {
+			footer := ""
+			if !strings.Contains(answer, "参考来源：") {
+				footer = ragSourceFooter(ragHits)
+				if footer != "" {
+					answer = strings.TrimSpace(answer) + footer
+				}
+			}
+			if streaming {
+				if footer != "" {
+					emit("delta", map[string]any{"text": footer})
+				}
+			} else {
 				emitText(emit, answer)
 			}
 			return answer, nil
@@ -202,6 +213,7 @@ func (s *AgentService) fallbackAnswer(ctx context.Context, userID int64, input s
 		for _, h := range ragHits {
 			b.WriteString("- " + h.Content + "\n")
 		}
+		b.WriteString(ragSourceFooter(ragHits))
 	}
 	if b.Len() == 0 {
 		b.WriteString("我可以帮你查学分缺口、筛选课程、检查先修关系。你可以问：“我还差哪些学分？”或“下学期推荐什么课？”")
@@ -527,4 +539,42 @@ func agentTools() []llm.Tool {
 			"course_ids":   map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "课程 ID 列表"},
 		})),
 	}
+}
+
+// ragCitation 生成可追溯的来源标签：文件名 > 章节路径。
+func ragCitation(h RAGHit) string {
+	path := strings.TrimSpace(h.SectionPath)
+	if path == "" {
+		path = strings.TrimSpace(h.Section)
+	}
+	if path == "" {
+		path = strings.TrimSpace(h.Title)
+	}
+	source := strings.TrimSpace(h.Source)
+	switch {
+	case source != "" && path != "":
+		return source + " > " + path
+	case source != "":
+		return source
+	default:
+		return path
+	}
+}
+
+// ragSourceFooter 生成回答末尾的参考来源，按来源+章节去重。
+func ragSourceFooter(hits []RAGHit) string {
+	seen := make(map[string]bool, len(hits))
+	lines := make([]string, 0, len(hits))
+	for _, h := range hits {
+		c := ragCitation(h)
+		if c == "" || seen[c] {
+			continue
+		}
+		seen[c] = true
+		lines = append(lines, "- "+c)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "\n\n参考来源：\n" + strings.Join(lines, "\n")
 }

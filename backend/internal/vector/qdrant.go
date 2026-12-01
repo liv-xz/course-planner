@@ -100,6 +100,34 @@ func (c *Client) createCollection(ctx context.Context, dim int) error {
 	return nil
 }
 
+// EnsurePayloadIndexes 创建知识库过滤需要的 payload 索引，重复执行是幂等的。
+func (c *Client) EnsurePayloadIndexes(ctx context.Context) error {
+	indexes := []struct {
+		field  string
+		schema string
+	}{
+		{"scope", "keyword"},
+		{"doc_type", "keyword"},
+		{"status", "keyword"},
+		{"major_id", "integer"},
+		{"grade", "keyword"},
+	}
+	for _, idx := range indexes {
+		body := map[string]any{
+			"field_name":   idx.field,
+			"field_schema": idx.schema,
+		}
+		status, raw, err := c.do(ctx, http.MethodPut, "/collections/"+c.collection+"/index?wait=true", body)
+		if err != nil {
+			return err
+		}
+		if status < 200 || status >= 300 {
+			return fmt.Errorf("创建 Qdrant payload 索引 %s 失败: status=%d body=%s", idx.field, status, string(raw))
+		}
+	}
+	return nil
+}
+
 // GetCollectionDimension 返回已有 collection 的向量维度。
 // exists=false 表示 collection 不存在。
 func (c *Client) GetCollectionDimension(ctx context.Context) (int, bool, error) {
@@ -143,6 +171,37 @@ func (c *Client) GetCollectionDimension(ctx context.Context) (int, bool, error) 
 		}
 	}
 	return 0, true, fmt.Errorf("无法从 Qdrant collection 读取向量维度")
+}
+
+// CountBySource 统计某个知识来源的向量点数量。
+func (c *Client) CountBySource(ctx context.Context, source string) (uint64, error) {
+	body := map[string]any{
+		"exact": true,
+		"filter": map[string]any{
+			"must": []any{
+				map[string]any{
+					"key":   "source",
+					"match": map[string]any{"value": source},
+				},
+			},
+		},
+	}
+	status, raw, err := c.do(ctx, http.MethodPost, "/collections/"+c.collection+"/points/count", body)
+	if err != nil {
+		return 0, err
+	}
+	if status < 200 || status >= 300 {
+		return 0, fmt.Errorf("统计 Qdrant 向量失败: status=%d body=%s", status, string(raw))
+	}
+	var parsed struct {
+		Result struct {
+			Count uint64 `json:"count"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return 0, fmt.Errorf("解析 Qdrant 统计响应失败: %w", err)
+	}
+	return parsed.Result.Count, nil
 }
 
 // DeleteBySource 删除某个知识来源的全部向量点。

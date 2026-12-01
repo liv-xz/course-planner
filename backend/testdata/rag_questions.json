@@ -1,0 +1,128 @@
+[
+  {
+    "id": "total-credits",
+    "question": "培养方案总学分是多少？",
+    "expected_sections": ["概述"],
+    "expected_keywords": ["165"],
+    "difficulty": "normal"
+  },
+  {
+    "id": "general-credits",
+    "question": "通识教育课程要求多少学分？",
+    "expected_sections": ["通识教育课程"],
+    "expected_keywords": ["51", "39"],
+    "difficulty": "normal"
+  },
+  {
+    "id": "general-required-credits",
+    "question": "通识教育必修要求多少学分？",
+    "expected_sections": ["通识教育课程 / 通识教育必修"],
+    "expected_keywords": ["39"],
+    "difficulty": "normal"
+  },
+  {
+    "id": "foundation-credits",
+    "question": "学科基础课程要求多少学分？",
+    "expected_sections": ["学科基础课程"],
+    "expected_keywords": ["43", "27", "16"],
+    "difficulty": "normal"
+  },
+  {
+    "id": "major-credits",
+    "question": "专业课程要求多少学分？",
+    "expected_sections": ["专业课程"],
+    "expected_keywords": ["39", "11", "28"],
+    "difficulty": "normal"
+  },
+  {
+    "id": "major-elective-credits",
+    "question": "专业选修课要求多少学分？",
+    "expected_sections": ["专业课程 / 专业选修"],
+    "expected_keywords": ["28"],
+    "difficulty": "normal"
+  },
+  {
+    "id": "practice-credits",
+    "question": "集中实践环节要求多少学分？",
+    "expected_sections": ["集中实践环节"],
+    "expected_keywords": ["32", "6", "26"],
+    "difficulty": "normal"
+  },
+  {
+    "id": "thesis-practice",
+    "question": "毕业设计多少学分、属于哪个类别？",
+    "expected_sections": ["集中实践环节 / 专业实践"],
+    "expected_keywords": ["毕业设计", "8"],
+    "difficulty": "normal"
+  },
+  {
+    "id": "cs105-credits",
+    "question": "CS105 计算机网络多少学分？",
+    "expected_sections": ["专业课程 / 专业选修"],
+    "expected_keywords": ["CS105", "3"],
+    "difficulty": "normal"
+  },
+  {
+    "id": "data-structure-prereq",
+    "question": "数据结构的先修课程是什么？",
+    "expected_sections": ["先修规则"],
+    "expected_keywords": ["程序设计基础"],
+    "difficulty": "normal"
+  },
+  {
+    "id": "retake-score",
+    "question": "同一门课重修成绩怎么算？",
+    "expected_sections": ["重修规则"],
+    "expected_keywords": ["最高成绩", "原成绩"],
+    "difficulty": "normal"
+  },
+  {
+    "id": "semester-limit",
+    "question": "每学期最多选多少学分、多少门课？",
+    "expected_sections": ["选课学期规则"],
+    "expected_keywords": ["30", "8"],
+    "difficulty": "normal"
+  },
+  {
+    "id": "recommendation-exclusions",
+    "question": "推荐时会排除哪些课程？",
+    "expected_sections": ["推荐规则"],
+    "expected_keywords": ["已通过", "正在修读", "先修"],
+    "difficulty": "normal"
+  },
+  {
+    "id": "degree-gpa",
+    "question": "学位课平均分要求多少？",
+    "expected_sections": ["学位授予"],
+    "expected_keywords": ["70"],
+    "difficulty": "normal"
+  },
+  {
+    "id": "audit-multiple-records",
+    "question": "学分审核时同一门课多条通过记录怎么算？",
+    "expected_sections": ["学分审核规则"],
+    "expected_keywords": ["最高成绩", "一次"],
+    "difficulty": "normal"
+  },
+  {
+    "id": "hard-retake-synonym",
+    "question": "挂科了成绩怎么覆盖？",
+    "expected_sections": ["重修规则"],
+    "expected_keywords": ["最高成绩", "原成绩"],
+    "difficulty": "hard"
+  },
+  {
+    "id": "hard-course-count",
+    "question": "大二下最多能选几门课？",
+    "expected_sections": ["选课学期规则"],
+    "expected_keywords": ["8"],
+    "difficulty": "hard"
+  },
+  {
+    "id": "hard-elective-count",
+    "question": "选修课最多选几门？",
+    "expected_sections": ["选课学期规则"],
+    "expected_keywords": ["8"],
+    "difficulty": "hard"
+  }
+]

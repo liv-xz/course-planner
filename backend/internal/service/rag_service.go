@@ -30,13 +30,14 @@ type RAGService struct {
 }
 
 type RAGHit struct {
-	Title   string  `json:"title"`
-	Content string  `json:"content"`
-	Source  string  `json:"source"`
-	Section string  `json:"section,omitempty"`
-	Score   float64 `json:"score"`
-	ChunkID uint64  `json:"chunk_id,omitempty"`
-	DocID   int64   `json:"doc_id,omitempty"`
+	Title       string  `json:"title"`
+	Content     string  `json:"content"`
+	Source      string  `json:"source"`
+	Section     string  `json:"section,omitempty"`
+	SectionPath string  `json:"section_path,omitempty"`
+	Score       float64 `json:"score"`
+	ChunkID     uint64  `json:"chunk_id,omitempty"`
+	DocID       int64   `json:"doc_id,omitempty"`
 }
 
 func NewRAGService(repo *repository.KnowledgeChunkRepo, opts RAGOptions) *RAGService {
@@ -92,7 +93,7 @@ func (s *RAGService) KeywordSearch(ctx context.Context, query string, topK int) 
 		}
 		hits = append(hits, RAGHit{
 			Title: c.Title, Content: c.Content, Source: source, Section: c.Title,
-			Score: score, ChunkID: uint64(c.ID), DocID: c.DocID,
+			SectionPath: c.SectionPath, Score: score, ChunkID: uint64(c.ID), DocID: c.DocID,
 		})
 	}
 	sort.SliceStable(hits, func(i, j int) bool {
@@ -129,13 +130,14 @@ func (s *RAGService) VectorSearch(ctx context.Context, query string, topK int) (
 			continue
 		}
 		hits = append(hits, RAGHit{
-			Title:   payloadString(h.Payload, "title"),
-			Content: content,
-			Source:  payloadString(h.Payload, "source"),
-			Section: payloadString(h.Payload, "section"),
-			Score:   h.Score,
-			ChunkID: payloadUint64(h.Payload, "chunk_id"),
-			DocID:   int64(payloadUint64(h.Payload, "doc_id")),
+			Title:       payloadString(h.Payload, "title"),
+			Content:     content,
+			Source:      payloadString(h.Payload, "source"),
+			Section:     payloadString(h.Payload, "section"),
+			SectionPath: payloadString(h.Payload, "section_path"),
+			Score:       h.Score,
+			ChunkID:     payloadUint64(h.Payload, "chunk_id"),
+			DocID:       int64(payloadUint64(h.Payload, "doc_id")),
 		})
 	}
 	return hits, nil

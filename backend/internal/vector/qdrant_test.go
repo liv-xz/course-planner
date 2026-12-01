@@ -62,6 +62,63 @@ func TestQdrantGetCollectionDimensionUnknownFormat(t *testing.T) {
 	}
 }
 
+func TestQdrantEnsurePayloadIndexes(t *testing.T) {
+	fields := map[string]bool{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || !strings.HasSuffix(r.URL.Path, "/index") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var body struct {
+			FieldName string `json:"field_name"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.FieldName != "" {
+			fields[body.FieldName] = true
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"result":true}`))
+	}))
+	defer server.Close()
+
+	c := NewClient(config.Qdrant{BaseURL: server.URL, Collection: "test", TimeoutSeconds: 5})
+	if err := c.EnsurePayloadIndexes(context.Background()); err != nil {
+		t.Fatalf("EnsurePayloadIndexes 失败: %v", err)
+	}
+	for _, field := range []string{"scope", "doc_type", "status", "major_id", "grade"} {
+		if !fields[field] {
+			t.Errorf("缺少 payload 索引: %s", field)
+		}
+	}
+}
+
+func TestQdrantCountBySource(t *testing.T) {
+	var body string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/points/count") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		body = string(b)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"result":{"count":7}}`))
+	}))
+	defer server.Close()
+
+	c := NewClient(config.Qdrant{BaseURL: server.URL, Collection: "test", TimeoutSeconds: 5})
+	count, err := c.CountBySource(context.Background(), "培养方案.md")
+	if err != nil {
+		t.Fatalf("CountBySource 失败: %v", err)
+	}
+	if count != 7 {
+		t.Fatalf("count = %d", count)
+	}
+	if !strings.Contains(body, `"source"`) || !strings.Contains(body, "培养方案.md") {
+		t.Fatalf("统计请求缺少 source filter: %s", body)
+	}
+}
+
 func TestQdrantDeleteBySource(t *testing.T) {
 	var body string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

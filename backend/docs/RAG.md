@@ -63,33 +63,98 @@ docker run -p 6333:6333 qdrant/qdrant
 
 没有 Docker 时，先保持 `qdrant.enabled: false`，系统会使用 MySQL 关键词检索。
 
-## 离线入库
+## 离线入库与同步
 
-知识文档放在 `backend/docs/knowledge/`，支持 `.md` 和 `.txt`。
+知识文档放在 `backend/docs/knowledge/`，支持 `.md` 和 `.txt`。默认执行“增量同步”：新增入库、修改重算、未变跳过、已删除清理。
 
 ### 流程
 
 ```text
-读取文档
+读取 manifest（source → 专业/年级/文档类型/状态）
+  → 读取文档
   → 清洗（BOM / 页眉页脚 / 页码 / HTML 注释 / 多余空白）
   → 按 #/##/### 层级切分（列表项尽量保持完整）
-  → 写 MySQL（doc + chunks，按 source 事务替换）
+  → 计算文档指纹，与 MySQL 中已有记录比较
+  → 未变：跳过
+  → 新增/修改：按 source 事务替换 MySQL
   → embedding（文档标题 + 章节路径 + 正文）
   → 按 source 删除旧 Qdrant 点
   → upsert 向量（point.id = chunk.id）
+  → 清理目录中已删除的来源（全目录模式）
 ```
+
+### 同步规则
+
+- **manifest 必填**：目录里的每份 `.md/.txt` 都必须在 `manifest.json` 中配置，否则直接报错。
+- **默认增量**：正文指纹、元数据指纹、embedding 模型/维度、切片数、Qdrant 向量数都一致时跳过，不调用 embedding API。
+- **未变判定**：`content_hash` 和 `meta_hash` 一致、chunk 数一致、有向量时模型/维度一致，且 Qdrant 按 source 的向量数等于 chunk 数。
+- **默认清理**：全目录模式（默认 `docs/knowledge`，且未使用 `--only`）会清理已删除/改名的 source；`--no-prune` 可关闭。
+- **自定义目录**：`--dir` 不是默认目录时默认不清理，需要显式加 `--prune`，避免扫子目录时误删其他来源。
+- **安全保护**：目录为空直接拒绝执行，避免路径写错清空知识库。
+- **清理顺序**：先删 Qdrant 该 source 的向量，再删 MySQL；Qdrant 不可用时跳过清理并返回失败，避免半套状态。
+- **`--rebuild`**：清空 MySQL 知识表并重建 collection，全量重写。
+- **`--force`**：忽略指纹，强制重算；常用于调整切分或排查问题。
+- **`--only`**：只处理一个来源文件，自动禁用清理。
+- **`--skip-vectors`**：只写 MySQL，不生成新向量；Qdrant 可达时按 source 清理旧向量。
+- 启动前检查 Qdrant 连通性和 collection 维度；维度与当前 embedding 不一致时要求显式 `--rebuild`，不会自动删库。
+- Qdrant 写入失败时，MySQL 已提交的数据保留，命令返回失败退出码，修复后重跑即可。
+- 向量成功后才写入 `embedding_model / embedding_dimension / vector_id`；跳过或失败时保持空值。
+- Qdrant payload 包含 `chunk_id / doc_id / doc_title / title / section / section_path / category / content / source / keywords`，以及 `major_id / grade / scope / doc_type / status / plan_id`。
+- 本次只写入元数据，**检索过滤尚未启用**；检索仍会返回全部文档，线上过滤是后续步骤。
+
+### 文档元数据 manifest
+
+`backend/docs/knowledge/manifest.json`：
+
+```json
+{
+  "documents": [
+    {
+      "source": "培养方案.md",
+      "major": "计算机科学与技术",
+      "grade": "2023",
+      "doc_type": "培养方案",
+      "status": "approved"
+    },
+    {
+      "source": "选课规则.md",
+      "doc_type": "选课规则",
+      "status": "approved"
+    }
+  ]
+}
+```
+
+- `major` 为空 → 全局规则；
+- `grade` 为空 → 该专业所有年级；
+- `scope` 由入库自动生成：
+  ```text
+  global
+  major:<id>
+  grade:<grade>
+  major:<id>:grade:<grade>
+  ```
+- `status` 只允许 `approved` / `draft`；
+- 修改 manifest 会影响 `meta_hash`，下次 ingest 会自动更新该文档。
+- 默认清单路径是 `docs/knowledge/manifest.json`，可用 `--manifest` 指定其他文件。
 
 ### 常用命令
 
 ```bash
 cd backend
 
-# 只看清洗和切分结果，不写库
+# 只读预演：列出将新增/更新/跳过/清理的文档，不写库
 go run ./cmd/ingest --dry-run
 go run ./cmd/ingest --dry-run --verbose
 
-# 默认：按 source 事务替换，某个文档失败只回滚它
+# 日常增量同步（默认）
 go run ./cmd/ingest
+
+# 强制重算全部
+go run ./cmd/ingest --force
+
+# 只处理一个文件
+go run ./cmd/ingest --only 培养方案.md
 
 # 首次接入或换 embedding 模型：清空 MySQL 并重建 Qdrant collection
 go run ./cmd/ingest --rebuild
@@ -97,25 +162,27 @@ go run ./cmd/ingest --rebuild
 # 只写 MySQL，不生成向量；Qdrant 可达时会清理这些 source 的旧向量
 go run ./cmd/ingest --skip-vectors
 
+# 自定义目录并允许清理
+go run ./cmd/ingest --dir ../课程知识 --prune
+
 # 调整切分参数
 go run ./cmd/ingest --max 400 --overlap 80
 ```
 
-### 行为说明
-
-- 默认按 `source` 做事务替换，不会全表清空；`--rebuild` 才清空 MySQL 知识表并重建 collection。
-- 如果从 `docs/knowledge/` 删除了文件，对应的旧 `source` 不会自动删除，需要执行一次 `--rebuild`。
-- 启动前检查 Qdrant 连通性和 collection 维度；维度与当前 embedding 不一致时要求显式 `--rebuild`，不会自动删库。
-- Qdrant 写入失败时，MySQL 已提交的数据保留，命令返回失败退出码，修复后重跑即可。
-- `--skip-vectors` 不生成新向量；如果 Qdrant 可达，会按 source 删除旧向量，避免 MySQL 已换新切片但检索仍命中旧内容。
-- 如果 `--skip-vectors` 时 Qdrant 不可达，旧向量无法清理；待 Qdrant 恢复后执行一次 `--rebuild` 重建即可。
-- 向量成功后才写入 `embedding_model / embedding_dimension / vector_id`；跳过或失败时保持空值。
-- Qdrant payload 包含 `chunk_id / doc_id / doc_title / title / section / section_path / category / content / source / keywords`。
-
 ### 数据字段
 
-- `knowledge_doc`：`content_hash / embedding_model / embedding_dimension`。
+- `knowledge_doc`：`content_hash / meta_hash / embedding_model / embedding_dimension`。
+- `knowledge_doc` / `knowledge_chunk`：`major_id / grade / scope / doc_type / status`。
 - `knowledge_chunk`：`section_path / category / keywords / content_hash / embedding_model / vector_id`。
+
+## 离线评测
+
+```bash
+cd backend
+go run ./cmd/rageval --mode all --verbose
+```
+
+评测集、指标定义和 BGE-M3 基线见 [RAG_EVAL.md](RAG_EVAL.md)。
 
 ## 验证
 

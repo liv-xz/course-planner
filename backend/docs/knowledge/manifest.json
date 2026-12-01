@@ -1,0 +1,16 @@
+{
+  "documents": [
+    {
+      "source": "培养方案.md",
+      "major": "计算机科学与技术",
+      "grade": "2023",
+      "doc_type": "培养方案",
+      "status": "approved"
+    },
+    {
+      "source": "选课规则.md",
+      "doc_type": "选课规则",
+      "status": "approved"
+    }
+  ]
+}
