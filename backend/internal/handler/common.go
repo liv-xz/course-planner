@@ -36,6 +36,10 @@ func respondServiceError(c *gin.Context, err error) {
 	if err == nil {
 		return
 	}
+	if isForbidden(err) {
+		response.Error(c, http.StatusForbidden, 40301, err.Error())
+		return
+	}
 	if isNotFound(err) {
 		response.Error(c, http.StatusNotFound, 40401, err.Error())
 		return
@@ -49,6 +53,10 @@ func respondServiceError(c *gin.Context, err error) {
 		return
 	}
 	response.Error(c, http.StatusInternalServerError, 50001, "服务器内部错误")
+}
+
+func isForbidden(err error) bool {
+	return errors.Is(err, service.ErrRecordForbidden)
 }
 
 func isNotFound(err error) bool {

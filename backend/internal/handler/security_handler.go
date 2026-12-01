@@ -19,7 +19,9 @@ func NewSecurityHandler(svc *service.SecurityService) *SecurityHandler {
 func (h *SecurityHandler) Logs(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	size, _ := strconv.Atoi(c.DefaultQuery("size", "20"))
-	list, total, err := h.svc.List(c.Request.Context(), page, size)
+	userID, _ := strconv.ParseInt(c.Query("user_id"), 10, 64)
+	keyword := c.Query("keyword")
+	list, total, err := h.svc.List(c.Request.Context(), page, size, userID, keyword)
 	if err != nil {
 		respondServiceError(c, err)
 		return

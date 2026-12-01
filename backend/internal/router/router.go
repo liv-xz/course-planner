@@ -1,17 +1,21 @@
 package router
 
 import (
+	"context"
+	"log"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
 	"sjqu-course-planner/internal/config"
+	"sjqu-course-planner/internal/embedding"
 	"sjqu-course-planner/internal/handler"
 	"sjqu-course-planner/internal/llm"
 	"sjqu-course-planner/internal/middleware"
 	"sjqu-course-planner/internal/repository"
 	"sjqu-course-planner/internal/service"
+	"sjqu-course-planner/internal/vector"
 )
 
 // Setup 创建并配置 Gin 引擎
@@ -77,7 +81,28 @@ func Setup(cfg config.Config, db *gorm.DB) *gin.Engine {
 	studentAdminSvc := service.NewStudentAdminService(userRepo, roleRepo, profileRepo, majorRepo, recordRepo, courseRepo, semesterRepo)
 	importSvc := service.NewImportService(recordRepo, courseRepo, semesterRepo, profileRepo, cfg.Import)
 	securitySvc := service.NewSecurityService(securityRepo, cfg.Security)
-	ragSvc := service.NewRAGService(knowledgeChunkRepo, cfg.RAG)
+	middleware.SetForbiddenLogger(func(ctx context.Context, userID int64, role, path, reason string) {
+		if path == "" {
+			path = "未知接口"
+		}
+		securitySvc.Record(ctx, userID, path+" role="+role, reason)
+	})
+	embedder, err := embedding.New(cfg.Embedding)
+	if err != nil {
+		log.Printf("初始化 embedding 失败，RAG 将回退关键词检索: %v", err)
+		embedder = nil
+	}
+	var vectorClient *vector.Client
+	if cfg.Qdrant.Enabled {
+		vectorClient = vector.NewClient(cfg.Qdrant)
+	}
+	ragSvc := service.NewRAGService(knowledgeChunkRepo, service.RAGOptions{
+		Config:    cfg.RAG,
+		Embedding: cfg.Embedding,
+		Qdrant:    cfg.Qdrant,
+		Embedder:  embedder,
+		Vector:    vectorClient,
+	})
 	llmClient := llm.NewClient(cfg.LLM)
 	agentSvc := service.NewAgentService(studentSvc, courseRepo, prereqRepo, offeringRepo, recordRepo, ragSvc, securitySvc, chatSessionRepo, chatMessageRepo, llmClient, cfg.Agent)
 	statsSvc := service.NewStatsService(profileRepo, planRepo, courseRepo, majorRepo, semesterRepo, categoryRepo, studentSvc)
@@ -125,6 +150,9 @@ func Setup(cfg config.Config, db *gorm.DB) *gin.Engine {
 	student := protected.Group("")
 	student.Use(middleware.StudentOnly())
 	student.GET("/records", studentHandler.Records)
+	student.POST("/my/records", studentHandler.CreateRecord)
+	student.PUT("/my/records/:id", studentHandler.UpdateRecord)
+	student.DELETE("/my/records/:id", studentHandler.DeleteRecord)
 	student.GET("/audit/me", studentHandler.Audit)
 	student.GET("/recommendations", studentHandler.Recommendations)
 	student.POST("/chat/completions", chatHandler.Chat)
@@ -179,6 +207,7 @@ func Setup(cfg config.Config, db *gorm.DB) *gin.Engine {
 
 	admin.GET("/stats/overview", statsHandler.Overview)
 	admin.GET("/stats/credit-gap", statsHandler.CreditGap)
+	admin.GET("/stats/credit-gap/export", statsHandler.ExportCreditGap)
 	admin.GET("/security/logs", securityHandler.Logs)
 
 	return r

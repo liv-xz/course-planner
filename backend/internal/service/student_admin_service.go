@@ -21,6 +21,7 @@ var (
 	ErrInvalidRole     = errors.New("角色配置错误")
 	ErrInvalidRecord   = errors.New("修读记录参数不合法")
 	ErrRecordNotFound  = errors.New("修读记录不存在")
+	ErrRecordForbidden = errors.New("无权操作他人的修读记录")
 )
 
 var gradePattern = regexp.MustCompile(`^\d{4}$`)

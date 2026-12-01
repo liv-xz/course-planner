@@ -94,6 +94,10 @@ function parseSSEBlock(block, assistant) {
     assistant.tools.push(data.name)
   } else if (event === 'tool_result') {
     toolStatus.value = `已完成：${data.name}`
+  } else if (event === 'validation') {
+    const invalid = (data.invalid_courses || []).join('、')
+    if (invalid) assistant.content += `\n\n[系统校验] 以下课程不在当前候选集：${invalid}`
+    scrollBottom()
   } else if (event === 'delta') {
     assistant.content += data.text || ''
     scrollBottom()

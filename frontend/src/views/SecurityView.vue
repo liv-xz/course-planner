@@ -8,11 +8,27 @@ const rows = ref([])
 const total = ref(0)
 const page = ref(1)
 const size = ref(20)
+const userId = ref('')
+const keyword = ref('')
+
+function search() {
+  page.value = 1
+  load()
+}
+
+function reset() {
+  userId.value = ''
+  keyword.value = ''
+  search()
+}
 
 async function load() {
   loading.value = true
   try {
-    const data = await http.get('/security/logs', { params: { page: page.value, size: size.value } })
+    const params = { page: page.value, size: size.value }
+    if (userId.value) params.user_id = userId.value
+    if (keyword.value.trim()) params.keyword = keyword.value.trim()
+    const data = await http.get('/security/logs', { params })
     rows.value = data.list || []
     total.value = data.total || 0
   } finally {
@@ -30,7 +46,13 @@ onMounted(load)
         <div class="panel-title">安全拦截日志</div>
         <div class="muted">记录提示词注入、越权查询等被拦截的输入。</div>
       </div>
-      <el-button :icon="Refresh" @click="load">刷新</el-button>
+      <div>
+        <el-input v-model="userId" clearable placeholder="用户 ID" style="width: 120px; margin-right: 8px" @keyup.enter="search" />
+        <el-input v-model="keyword" clearable placeholder="输入内容 / 原因关键词" style="width: 220px; margin-right: 8px" @keyup.enter="search" />
+        <el-button @click="search">查询</el-button>
+        <el-button :icon="Refresh" @click="load">刷新</el-button>
+        <el-button text @click="reset">重置</el-button>
+      </div>
     </div>
     <el-card shadow="never" class="panel-card">
       <el-table v-loading="loading" :data="rows" stripe>

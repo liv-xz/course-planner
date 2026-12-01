@@ -10,6 +10,7 @@ import (
 func StudentOnly() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.GetString(CtxRole) != "student" {
+			logForbidden(c, "非学生访问学生接口")
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 				"code":    40301,
 				"message": "无权限，仅学生可访问",

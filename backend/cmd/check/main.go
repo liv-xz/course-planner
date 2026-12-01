@@ -58,7 +58,10 @@ func main() {
 			l, e := repository.NewChatMessageRepo(db).ListBySession(ctx, 0)
 			return int64(len(l)), e
 		}},
-		{"security_log", func() (int64, error) { _, n, e := repository.NewSecurityLogRepo(db).List(ctx, 1, 1); return n, e }},
+		{"security_log", func() (int64, error) {
+			_, n, e := repository.NewSecurityLogRepo(db).List(ctx, 1, 1, 0, "")
+			return n, e
+		}},
 		{"knowledge_doc", func() (int64, error) { _, n, e := repository.NewKnowledgeDocRepo(db).List(ctx, 1, 1); return n, e }},
 	}
 	for _, c := range checks {

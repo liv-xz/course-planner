@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strings"
 
 	"gorm.io/gorm"
 
@@ -184,8 +185,8 @@ func buildAuditTree(categories []model.Category, direct map[int64]float64) []*dt
 	return roots
 }
 
-// MyRecommendations 选课推荐（可选 semester 过滤开课）
-func (s *StudentService) MyRecommendations(ctx context.Context, userID int64, semester string) ([]dto.RecommendationItem, error) {
+// MyRecommendations 选课推荐（可选 semester 过滤开课；偏好只影响排序）
+func (s *StudentService) MyRecommendations(ctx context.Context, userID int64, semester string, pref dto.RecommendationPreference) ([]dto.RecommendationItem, error) {
 	if semester != "" {
 		if _, err := s.semesterRepo.GetByCode(ctx, semester); err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -261,21 +262,71 @@ func (s *StudentService) MyRecommendations(ctx context.Context, userID int64, se
 			}
 			sort.Strings(semesters)
 			seen[c.ID] = true
-			out = append(out, dto.RecommendationItem{
+			item := dto.RecommendationItem{
 				CourseID: c.ID, CourseCode: c.Code, CourseName: c.Name, Credits: c.Credits,
-				CategoryID: cat.ID, CategoryName: cat.Name, Semesters: semesters,
+				Nature: c.Nature, CategoryID: cat.ID, CategoryName: cat.Name, Semesters: semesters,
 				Reason: "补足「" + cat.Name + "」的学分缺口",
-			})
+			}
+			applyPreference(&item, pref)
+			out = append(out, item)
 		}
 	}
 
 	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].PreferenceScore != out[j].PreferenceScore {
+			return out[i].PreferenceScore > out[j].PreferenceScore
+		}
 		if out[i].Credits != out[j].Credits {
 			return out[i].Credits > out[j].Credits
 		}
 		return out[i].CourseCode < out[j].CourseCode
 	})
 	return out, nil
+}
+
+// applyPreference 计算偏好分。偏好只影响排序，不影响候选集。
+func applyPreference(item *dto.RecommendationItem, pref dto.RecommendationPreference) {
+	reasons := make([]string, 0, 4)
+	for _, interest := range pref.Interests {
+		t := strings.ToLower(strings.TrimSpace(interest))
+		if t == "" {
+			continue
+		}
+		name := strings.ToLower(item.CourseName)
+		code := strings.ToLower(item.CourseCode)
+		category := strings.ToLower(item.CategoryName)
+		if strings.Contains(name, t) || strings.Contains(code, t) || strings.Contains(category, t) {
+			item.PreferenceScore += 5
+			reasons = append(reasons, "命中兴趣："+interest)
+			break
+		}
+	}
+	if pref.PreferNature == 1 || pref.PreferNature == 2 {
+		if item.Nature == pref.PreferNature {
+			item.PreferenceScore += 3
+			if pref.PreferNature == 1 {
+				reasons = append(reasons, "符合必修偏好")
+			} else {
+				reasons = append(reasons, "符合选修偏好")
+			}
+		}
+	}
+	if pref.PreferEasy {
+		item.PreferenceScore += 4 - item.Credits
+		reasons = append(reasons, "学分负担较轻")
+	}
+	if pref.PreferSemester != "" {
+		for _, s := range item.Semesters {
+			if s == pref.PreferSemester {
+				item.PreferenceScore += 2
+				reasons = append(reasons, "偏好学期开课")
+				break
+			}
+		}
+	}
+	if len(reasons) > 0 {
+		item.PreferenceReason = strings.Join(reasons, "；")
+	}
 }
 
 func collectGapLeaves(nodes []*dto.AuditCategory, out *[]*dto.AuditCategory) {
@@ -302,4 +353,110 @@ func (s *StudentService) prereqMet(ctx context.Context, courseID int64, passedSe
 		}
 	}
 	return true, nil
+}
+
+// validateMyRecord 校验学生自己录入的修读记录
+func (s *StudentService) validateMyRecord(ctx context.Context, courseID int64, score *float64, semester *string, status int8, credits *float64) (*model.Course, error) {
+	c, err := s.courseRepo.GetByID(ctx, courseID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrCourseNotFound
+		}
+		return nil, err
+	}
+	if status != 0 && status != 1 && status != 2 {
+		return nil, ErrInvalidRecord
+	}
+	if score != nil && (*score < 0 || *score > 100) {
+		return nil, ErrInvalidRecord
+	}
+	if credits != nil && *credits <= 0 {
+		return nil, ErrInvalidRecord
+	}
+	if semester != nil && strings.TrimSpace(*semester) != "" {
+		if _, err := s.semesterRepo.GetByCode(ctx, *semester); err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, ErrSemesterNotFound
+			}
+			return nil, err
+		}
+	}
+	return c, nil
+}
+
+func (s *StudentService) recordItem(ctx context.Context, r *model.StudentRecord) (*dto.RecordItem, error) {
+	c, err := s.courseRepo.GetByIDIncludingDeleted(ctx, r.CourseID)
+	if err != nil {
+		return nil, err
+	}
+	credits := c.Credits
+	if r.Credits != nil {
+		credits = *r.Credits
+	}
+	return &dto.RecordItem{
+		ID: r.ID, CourseID: r.CourseID, CourseCode: c.Code, CourseName: c.Name,
+		Credits: credits, Score: r.Score, Semester: r.Semester, Status: r.Status,
+	}, nil
+}
+
+// CreateMyRecord 学生新增自己的修读记录
+func (s *StudentService) CreateMyRecord(ctx context.Context, userID int64, req dto.RecordCreateRequest) (*dto.RecordItem, error) {
+	if _, err := s.profileRepo.GetByUserID(ctx, userID); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrStudentProfileNotFound
+		}
+		return nil, err
+	}
+	if _, err := s.validateMyRecord(ctx, req.CourseID, req.Score, req.Semester, req.Status, req.Credits); err != nil {
+		return nil, err
+	}
+	r := &model.StudentRecord{
+		StudentID: userID, CourseID: req.CourseID, Score: req.Score,
+		Semester: req.Semester, Status: req.Status, Credits: req.Credits,
+	}
+	if err := s.recordRepo.Create(ctx, r); err != nil {
+		return nil, err
+	}
+	return s.recordItem(ctx, r)
+}
+
+// UpdateMyRecord 学生修改自己的修读记录
+func (s *StudentService) UpdateMyRecord(ctx context.Context, userID, recordID int64, req dto.RecordUpdateRequest) (*dto.RecordItem, error) {
+	r, err := s.recordRepo.GetByID(ctx, recordID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrRecordNotFound
+		}
+		return nil, err
+	}
+	if r.StudentID != userID {
+		return nil, ErrRecordForbidden
+	}
+	if _, err := s.validateMyRecord(ctx, req.CourseID, req.Score, req.Semester, req.Status, req.Credits); err != nil {
+		return nil, err
+	}
+	r.CourseID = req.CourseID
+	r.Score = req.Score
+	r.Semester = req.Semester
+	r.Status = req.Status
+	r.Credits = req.Credits
+	if err := s.recordRepo.Update(ctx, r); err != nil {
+		return nil, err
+	}
+	return s.recordItem(ctx, r)
+}
+
+// DeleteMyRecord 学生删除自己的修读记录
+func (s *StudentService) DeleteMyRecord(ctx context.Context, userID, recordID int64) error {
+	r, err := s.recordRepo.GetByID(ctx, recordID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrRecordNotFound
+		}
+		return err
+	}
+	if r.StudentID != userID {
+		return ErrRecordForbidden
+	}
+	return s.recordRepo.Delete(ctx, recordID)
 }

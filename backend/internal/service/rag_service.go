@@ -6,30 +6,71 @@ import (
 	"strings"
 
 	"sjqu-course-planner/internal/config"
+	"sjqu-course-planner/internal/embedding"
 	"sjqu-course-planner/internal/model"
 	"sjqu-course-planner/internal/repository"
+	"sjqu-course-planner/internal/vector"
 )
 
-// RAGService 轻量知识检索（MySQL 关键词，无需向量库）
+// RAGOptions RAG 检索依赖
+type RAGOptions struct {
+	Config    config.RAG
+	Embedding config.Embedding
+	Qdrant    config.Qdrant
+	Embedder  embedding.Embedder
+	Vector    *vector.Client
+}
+
+// RAGService 知识检索：关键词 + 向量混合，向量不可用时回退关键词
 type RAGService struct {
-	repo *repository.KnowledgeChunkRepo
-	cfg  config.RAG
+	repo     *repository.KnowledgeChunkRepo
+	cfg      config.RAG
+	embedder embedding.Embedder
+	vector   *vector.Client
 }
 
 type RAGHit struct {
 	Title   string  `json:"title"`
 	Content string  `json:"content"`
 	Source  string  `json:"source"`
+	Section string  `json:"section,omitempty"`
 	Score   float64 `json:"score"`
+	ChunkID uint64  `json:"chunk_id,omitempty"`
+	DocID   int64   `json:"doc_id,omitempty"`
 }
 
-func NewRAGService(repo *repository.KnowledgeChunkRepo, cfg config.RAG) *RAGService {
-	return &RAGService{repo: repo, cfg: cfg}
+func NewRAGService(repo *repository.KnowledgeChunkRepo, opts RAGOptions) *RAGService {
+	return &RAGService{
+		repo:     repo,
+		cfg:      opts.Config,
+		embedder: opts.Embedder,
+		vector:   opts.Vector,
+	}
 }
 
 func (s *RAGService) Search(ctx context.Context, query string) ([]RAGHit, error) {
 	if !s.cfg.Enabled {
 		return nil, nil
+	}
+	if s.embedder != nil && s.vector != nil {
+		hits, err := s.HybridSearch(ctx, query, s.topK())
+		if err == nil && len(hits) > 0 {
+			return hits, nil
+		}
+	}
+	return s.KeywordSearch(ctx, query, s.topK())
+}
+
+func (s *RAGService) topK() int {
+	if s.cfg.TopK > 0 {
+		return s.cfg.TopK
+	}
+	return 4
+}
+
+func (s *RAGService) KeywordSearch(ctx context.Context, query string, topK int) ([]RAGHit, error) {
+	if topK <= 0 {
+		topK = s.topK()
 	}
 	chunks, err := s.repo.ListAll(ctx)
 	if err != nil {
@@ -49,17 +90,129 @@ func (s *RAGService) Search(ctx context.Context, query string) ([]RAGHit, error)
 		if c.Source != nil {
 			source = *c.Source
 		}
-		hits = append(hits, RAGHit{Title: c.Title, Content: c.Content, Source: source, Score: score})
+		hits = append(hits, RAGHit{
+			Title: c.Title, Content: c.Content, Source: source, Section: c.Title,
+			Score: score, ChunkID: uint64(c.ID), DocID: c.DocID,
+		})
 	}
-	sort.Slice(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
-	topK := s.cfg.TopK
-	if topK <= 0 {
-		topK = 4
-	}
+	sort.SliceStable(hits, func(i, j int) bool {
+		if hits[i].Score == hits[j].Score {
+			return hits[i].ChunkID < hits[j].ChunkID
+		}
+		return hits[i].Score > hits[j].Score
+	})
 	if len(hits) > topK {
 		hits = hits[:topK]
 	}
 	return hits, nil
+}
+
+func (s *RAGService) VectorSearch(ctx context.Context, query string, topK int) ([]RAGHit, error) {
+	if s.embedder == nil || s.vector == nil {
+		return nil, nil
+	}
+	if topK <= 0 {
+		topK = s.topK()
+	}
+	vecs, err := s.embedder.Embed(ctx, []string{query})
+	if err != nil || len(vecs) == 0 {
+		return nil, err
+	}
+	found, err := s.vector.Search(ctx, vecs[0], topK)
+	if err != nil {
+		return nil, err
+	}
+	hits := make([]RAGHit, 0, len(found))
+	for _, h := range found {
+		content := payloadString(h.Payload, "content")
+		if content == "" {
+			continue
+		}
+		hits = append(hits, RAGHit{
+			Title:   payloadString(h.Payload, "title"),
+			Content: content,
+			Source:  payloadString(h.Payload, "source"),
+			Section: payloadString(h.Payload, "section"),
+			Score:   h.Score,
+			ChunkID: payloadUint64(h.Payload, "chunk_id"),
+			DocID:   int64(payloadUint64(h.Payload, "doc_id")),
+		})
+	}
+	return hits, nil
+}
+
+func (s *RAGService) HybridSearch(ctx context.Context, query string, topK int) ([]RAGHit, error) {
+	if topK <= 0 {
+		topK = s.topK()
+	}
+	keywordHits, keywordErr := s.KeywordSearch(ctx, query, topK*2)
+	vectorHits, vectorErr := s.VectorSearch(ctx, query, topK*2)
+	if keywordErr != nil && vectorErr != nil {
+		return nil, keywordErr
+	}
+	if len(vectorHits) == 0 {
+		return keywordHits, nil
+	}
+	if len(keywordHits) == 0 {
+		return vectorHits, nil
+	}
+
+	scores := make(map[uint64]float64)
+	byID := make(map[uint64]RAGHit)
+	for rank, h := range keywordHits {
+		scores[h.ChunkID] += 1.0 / float64(60+rank+1)
+		byID[h.ChunkID] = h
+	}
+	for rank, h := range vectorHits {
+		scores[h.ChunkID] += 1.0 / float64(60+rank+1)
+		if _, ok := byID[h.ChunkID]; !ok {
+			byID[h.ChunkID] = h
+		}
+	}
+	out := make([]RAGHit, 0, len(scores))
+	for id, score := range scores {
+		h := byID[id]
+		h.Score = score
+		out = append(out, h)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Score == out[j].Score {
+			return out[i].ChunkID < out[j].ChunkID
+		}
+		return out[i].Score > out[j].Score
+	})
+	if len(out) > topK {
+		out = out[:topK]
+	}
+	return out, nil
+}
+
+func payloadString(payload map[string]any, key string) string {
+	if payload == nil {
+		return ""
+	}
+	if v, ok := payload[key].(string); ok {
+		return v
+	}
+	return ""
+}
+
+func payloadUint64(payload map[string]any, key string) uint64 {
+	if payload == nil {
+		return 0
+	}
+	switch v := payload[key].(type) {
+	case float64:
+		return uint64(v)
+	case int64:
+		return uint64(v)
+	case uint64:
+		return v
+	case int:
+		return uint64(v)
+	default:
+		return 0
+	}
 }
 
 func scoreChunk(c model.KnowledgeChunk, tokens []string) float64 {
@@ -100,13 +253,11 @@ func queryTokens(q string) []string {
 		seen[t] = true
 		out = append(out, t)
 	}
-	// 英文/数字词
 	for _, w := range strings.FieldsFunc(q, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-')
 	}) {
 		add(w)
 	}
-	// 中文二元组
 	runes := []rune(q)
 	for i := 0; i+1 < len(runes); i++ {
 		a, b := runes[i], runes[i+1]

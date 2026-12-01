@@ -40,6 +40,10 @@ func (s *SecurityService) CheckInput(ctx context.Context, userID int64, input st
 	return true, ""
 }
 
+func (s *SecurityService) Record(ctx context.Context, userID int64, input, reason string) {
+	s.log(ctx, userID, input, reason)
+}
+
 func (s *SecurityService) log(ctx context.Context, userID int64, input, reason string) {
 	in := input
 	r := reason
@@ -47,6 +51,6 @@ func (s *SecurityService) log(ctx context.Context, userID int64, input, reason s
 	_ = s.repo.Create(ctx, &model.SecurityLog{UserID: &uid, Input: &in, Reason: &r})
 }
 
-func (s *SecurityService) List(ctx context.Context, page, size int) ([]model.SecurityLog, int64, error) {
-	return s.repo.List(ctx, page, size)
+func (s *SecurityService) List(ctx context.Context, page, size int, userID int64, keyword string) ([]model.SecurityLog, int64, error) {
+	return s.repo.List(ctx, page, size, userID, keyword)
 }

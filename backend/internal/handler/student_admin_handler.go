@@ -187,7 +187,7 @@ func (h *StudentAdminHandler) Recommendations(c *gin.Context) {
 		return
 	}
 	semester := c.Query("semester")
-	list, err := h.studentSvc.MyRecommendations(c.Request.Context(), id, semester)
+	list, err := h.studentSvc.MyRecommendations(c.Request.Context(), id, semester, recommendationPreference(c))
 	if err != nil {
 		respondServiceError(c, err)
 		return

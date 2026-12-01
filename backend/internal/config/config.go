@@ -48,6 +48,7 @@ type LLM struct {
 	BaseURL        string  `mapstructure:"base_url"`
 	APIKey         string  `mapstructure:"api_key"`
 	Model          string  `mapstructure:"model"`
+	Stream         bool    `mapstructure:"stream"`
 	TimeoutSeconds int     `mapstructure:"timeout_seconds"`
 	Temperature    float64 `mapstructure:"temperature"`
 	MaxTokens      int     `mapstructure:"max_tokens"`
@@ -58,6 +59,27 @@ type RAG struct {
 	Enabled  bool    `mapstructure:"enabled"`
 	TopK     int     `mapstructure:"top_k"`
 	MinScore float64 `mapstructure:"min_score"`
+}
+
+// Embedding 文本向量化配置
+type Embedding struct {
+	Enabled        bool   `mapstructure:"enabled"`
+	Provider       string `mapstructure:"provider"` // local / openai
+	BaseURL        string `mapstructure:"base_url"`
+	APIKey         string `mapstructure:"api_key"`
+	Model          string `mapstructure:"model"`
+	Dimension      int    `mapstructure:"dimension"`
+	BatchSize      int    `mapstructure:"batch_size"`
+	TimeoutSeconds int    `mapstructure:"timeout_seconds"`
+}
+
+// Qdrant 向量库配置
+type Qdrant struct {
+	Enabled        bool   `mapstructure:"enabled"`
+	BaseURL        string `mapstructure:"base_url"`
+	APIKey         string `mapstructure:"api_key"`
+	Collection     string `mapstructure:"collection"`
+	TimeoutSeconds int    `mapstructure:"timeout_seconds"`
 }
 
 // Security 输入安全配置
@@ -83,15 +105,17 @@ type Agent struct {
 
 // Config 全局配置
 type Config struct {
-	App      App      `mapstructure:"app"`
-	Logger   Logger   `mapstructure:"logger"`
-	Database Database `mapstructure:"database"`
-	JWT      JWT      `mapstructure:"jwt"`
-	LLM      LLM      `mapstructure:"llm"`
-	RAG      RAG      `mapstructure:"rag"`
-	Security Security `mapstructure:"security"`
-	Import   Import   `mapstructure:"import"`
-	Agent    Agent    `mapstructure:"agent"`
+	App       App       `mapstructure:"app"`
+	Logger    Logger    `mapstructure:"logger"`
+	Database  Database  `mapstructure:"database"`
+	JWT       JWT       `mapstructure:"jwt"`
+	LLM       LLM       `mapstructure:"llm"`
+	RAG       RAG       `mapstructure:"rag"`
+	Embedding Embedding `mapstructure:"embedding"`
+	Qdrant    Qdrant    `mapstructure:"qdrant"`
+	Security  Security  `mapstructure:"security"`
+	Import    Import    `mapstructure:"import"`
+	Agent     Agent     `mapstructure:"agent"`
 }
 
 // C 全局配置实例

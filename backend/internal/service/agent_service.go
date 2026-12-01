@@ -5,16 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
 	"sjqu-course-planner/internal/config"
+	"sjqu-course-planner/internal/dto"
 	"sjqu-course-planner/internal/llm"
 	"sjqu-course-planner/internal/model"
 	"sjqu-course-planner/internal/repository"
 )
+
+var mentionedCodePattern = regexp.MustCompile(`[A-Za-z]{2,}[0-9]{2,}`)
 
 type EmitFunc func(event string, data any)
 
@@ -111,8 +115,16 @@ func (s *AgentService) run(ctx context.Context, userID, sessionID int64, input s
 		rounds = 3
 	}
 	tools := agentTools()
+	streaming := s.llm.Streaming()
 	for i := 0; i < rounds; i++ {
-		msg, err := s.llm.Chat(ctx, messages, tools)
+		var msg *llm.Message
+		if streaming {
+			msg, err = s.llm.ChatStream(ctx, messages, tools, func(delta string) {
+				emit("delta", map[string]any{"text": delta})
+			})
+		} else {
+			msg, err = s.llm.Chat(ctx, messages, tools)
+		}
 		if err != nil {
 			return "", err
 		}
@@ -121,7 +133,13 @@ func (s *AgentService) run(ctx context.Context, userID, sessionID int64, input s
 			if answer == "" {
 				return "", fmt.Errorf("模型没有返回文本")
 			}
-			emitText(emit, answer)
+			answer, invalid := s.validateAnswer(ctx, userID, input, answer)
+			if len(invalid) > 0 {
+				emit("validation", map[string]any{"invalid_courses": invalid})
+			}
+			if !streaming {
+				emitText(emit, answer)
+			}
 			return answer, nil
 		}
 		messages = append(messages, llm.Message{Role: "assistant", Content: msg.Content, ToolCalls: msg.ToolCalls})
@@ -160,7 +178,7 @@ func (s *AgentService) fallbackAnswer(ctx context.Context, userID int64, input s
 	}
 	if needRec {
 		emit("tool_call", map[string]any{"name": "list_candidate_courses", "arguments": "{}"})
-		list, err := s.studentSvc.MyRecommendations(ctx, userID, "")
+		list, err := s.studentSvc.MyRecommendations(ctx, userID, "", dto.RecommendationPreference{})
 		if err == nil {
 			emit("tool_result", map[string]any{"name": "list_candidate_courses", "result": list})
 			if len(list) == 0 {
@@ -199,11 +217,19 @@ func (s *AgentService) executeTool(ctx context.Context, userID int64, name, args
 		return s.studentSvc.MyAudit(ctx, userID)
 	case "list_candidate_courses":
 		var in struct {
-			Semester   string  `json:"semester"`
-			MaxCredits float64 `json:"max_credits"`
+			Semester     string   `json:"semester"`
+			MaxCredits   float64  `json:"max_credits"`
+			Interests    []string `json:"interests"`
+			PreferEasy   bool     `json:"prefer_easy"`
+			PreferNature int8     `json:"prefer_nature"`
 		}
 		_ = json.Unmarshal([]byte(args), &in)
-		list, err := s.studentSvc.MyRecommendations(ctx, userID, in.Semester)
+		pref := dto.RecommendationPreference{
+			Interests:    in.Interests,
+			PreferEasy:   in.PreferEasy,
+			PreferNature: in.PreferNature,
+		}
+		list, err := s.studentSvc.MyRecommendations(ctx, userID, in.Semester, pref)
 		if err != nil {
 			return nil, err
 		}
@@ -236,9 +262,84 @@ func (s *AgentService) executeTool(ctx context.Context, userID int64, name, args
 			in.Query = args
 		}
 		return s.rag.Search(ctx, in.Query)
+	case "validate_recommendation_list":
+		var in struct {
+			CourseCodes []string `json:"course_codes"`
+			CourseIDs   []int64  `json:"course_ids"`
+		}
+		_ = json.Unmarshal([]byte(args), &in)
+		return s.validateRecommendedCourses(ctx, userID, in.CourseCodes, in.CourseIDs)
 	default:
 		return nil, fmt.Errorf("未知工具: %s", name)
 	}
+}
+
+// validateRecommendedCourses 校验模型给出的推荐清单是否都在当前候选集内。
+func (s *AgentService) validateRecommendedCourses(ctx context.Context, userID int64, codes []string, ids []int64) (any, error) {
+	list, err := s.studentSvc.MyRecommendations(ctx, userID, "", dto.RecommendationPreference{})
+	if err != nil {
+		return nil, err
+	}
+	byCode := map[string]dto.RecommendationItem{}
+	byID := map[int64]dto.RecommendationItem{}
+	for _, c := range list {
+		byCode[strings.ToUpper(c.CourseCode)] = c
+		byID[c.CourseID] = c
+	}
+	valid := make([]dto.RecommendationItem, 0)
+	rejected := make([]map[string]any, 0)
+	seen := map[string]bool{}
+	for _, code := range codes {
+		key := strings.ToUpper(strings.TrimSpace(code))
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		if item, ok := byCode[key]; ok {
+			valid = append(valid, item)
+		} else {
+			rejected = append(rejected, map[string]any{"course_code": code, "reason": "不在当前候选集"})
+		}
+	}
+	for _, id := range ids {
+		if item, ok := byID[id]; ok {
+			valid = append(valid, item)
+		} else {
+			rejected = append(rejected, map[string]any{"course_id": id, "reason": "不在当前候选集"})
+		}
+	}
+	return map[string]any{"valid": valid, "rejected": rejected}, nil
+}
+
+// validateAnswer 扫描模型回答中提到的课程代码，与当前候选集比对。
+func (s *AgentService) validateAnswer(ctx context.Context, userID int64, input, answer string) (string, []string) {
+	if !strings.Contains(input, "推荐") && !strings.Contains(input, "选课") {
+		return answer, nil
+	}
+	list, err := s.studentSvc.MyRecommendations(ctx, userID, "", dto.RecommendationPreference{})
+	if err != nil {
+		return answer, nil
+	}
+	candidate := map[string]bool{}
+	for _, c := range list {
+		candidate[strings.ToUpper(c.CourseCode)] = true
+	}
+	seen := map[string]bool{}
+	invalid := make([]string, 0)
+	for _, code := range mentionedCodePattern.FindAllString(answer, -1) {
+		upper := strings.ToUpper(code)
+		if seen[upper] || candidate[upper] {
+			continue
+		}
+		seen[upper] = true
+		if _, err := s.courseRepo.GetByCode(ctx, code); err == nil {
+			invalid = append(invalid, code)
+		}
+	}
+	if len(invalid) > 0 {
+		answer += "\n\n系统校验：以下提及课程不在当前候选集（可能已修、先修未满足或未开课），请以推荐列表为准：" + strings.Join(invalid, "、")
+	}
+	return answer, invalid
 }
 
 func (s *AgentService) checkCourse(ctx context.Context, userID, courseID int64, courseName string) (any, error) {
@@ -379,10 +480,7 @@ func (s *AgentService) Mode() string {
 }
 
 func (s *AgentService) llmModel() string {
-	if s.llm.Ready() {
-		return "llm"
-	}
-	return "rule-fallback"
+	return s.llm.ModelName()
 }
 
 func emitText(emit EmitFunc, text string) {
@@ -411,8 +509,11 @@ func agentTools() []llm.Tool {
 	return []llm.Tool{
 		mk("audit_credit_gap", "查询当前登录学生的学分审核和缺口，不需要任何参数", obj(map[string]any{})),
 		mk("list_candidate_courses", "按学分缺口、先修和开课学期筛选候选课程", obj(map[string]any{
-			"semester":    map[string]any{"type": "string", "description": "日历学期，如 2024-2025-1，可空"},
-			"max_credits": map[string]any{"type": "number", "description": "总学分上限，可空"},
+			"semester":      map[string]any{"type": "string", "description": "日历学期，如 2024-2025-1，可空"},
+			"max_credits":   map[string]any{"type": "number", "description": "总学分上限，可空"},
+			"interests":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "学生兴趣关键词，可空"},
+			"prefer_easy":   map[string]any{"type": "boolean", "description": "是否偏好学分负担较轻的课程"},
+			"prefer_nature": map[string]any{"type": "integer", "description": "偏好课程性质：0不限 1必修 2选修"},
 		})),
 		mk("check_prerequisite", "检查当前学生能否选修某门课", obj(map[string]any{
 			"course_id":   map[string]any{"type": "integer", "description": "课程 ID，可空"},
@@ -420,6 +521,10 @@ func agentTools() []llm.Tool {
 		})),
 		mk("search_rules", "检索培养方案和选课规则", obj(map[string]any{
 			"query": map[string]any{"type": "string", "description": "检索问题"},
+		})),
+		mk("validate_recommendation_list", "校验推荐课程是否在真实候选集内，返回有效课程和被拒绝课程", obj(map[string]any{
+			"course_codes": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "课程代码列表"},
+			"course_ids":   map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "课程 ID 列表"},
 		})),
 	}
 }

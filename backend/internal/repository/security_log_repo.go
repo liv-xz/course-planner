@@ -23,11 +23,18 @@ func (r *SecurityLogRepo) ListByUser(ctx context.Context, userID int64) ([]model
 	return list, err
 }
 
-func (r *SecurityLogRepo) List(ctx context.Context, page, size int) ([]model.SecurityLog, int64, error) {
+func (r *SecurityLogRepo) List(ctx context.Context, page, size int, userID int64, keyword string) ([]model.SecurityLog, int64, error) {
 	page, size = normalizePage(page, size)
 	var list []model.SecurityLog
 	var total int64
 	q := r.db.WithContext(ctx).Model(&model.SecurityLog{})
+	if userID > 0 {
+		q = q.Where("user_id = ?", userID)
+	}
+	if keyword != "" {
+		like := "%" + keyword + "%"
+		q = q.Where("(input LIKE ? OR reason LIKE ?)", like, like)
+	}
 	if err := q.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
