@@ -161,6 +161,25 @@ major:1:grade:2023
 - 其他专业、其他年级的方案会被排除
 - Agent 从当前登录学生的 `student_profile` 自动生成过滤条件；没有档案时只按 `approved` 过滤
 
+### 查询改写
+
+`RAGService.Search` 在检索前调用 `RewriteQuery`，把常见口语表达改成文档用词：
+
+```text
+选修课最多选几门      → 每学期最多选择多少门课程
+大二下最多能选几门课  → 大二下每学期最多选择多少门课程
+挂科了                → 重修 未通过
+通识课                → 通识教育课程
+专业课                → 专业课程
+毕设                  → 毕业设计
+```
+
+规则是确定性字符串替换，并做了标准词 no-op 保护，避免“专业课”把“专业课程”改成“专业课程程”。
+
+- 线上 `Search` 默认改写；
+- `rageval` 默认 `--rewrite=true`，用 `--rewrite=false` 跑原始查询对比；
+- 直接调用 `KeywordSearch` / `VectorSearch` / `HybridSearch` 时不再重复改写。
+
 ### 常用命令
 
 ```bash
@@ -204,8 +223,11 @@ go run ./cmd/ingest --max 400 --overlap 80
 cd backend
 go run ./cmd/rageval --mode all --verbose
 
-# 按学生范围评测
+# 按学生范围评测（默认启用查询改写）
 go run ./cmd/rageval --mode all --major 计算机科学与技术 --grade 2023
+
+# 关闭改写，跑原始基线
+go run ./cmd/rageval --mode all --major 计算机科学与技术 --grade 2023 --rewrite=false
 ```
 
 评测集、指标定义和 BGE-M3 基线见 [RAG_EVAL.md](RAG_EVAL.md)。

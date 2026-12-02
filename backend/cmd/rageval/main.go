@@ -33,6 +33,7 @@ type output struct {
 	File      string       `json:"file"`
 	Generated string       `json:"generated_at"`
 	Filter    string       `json:"filter"`
+	Rewrite   bool         `json:"rewrite"`
 	Reports   []modeReport `json:"reports"`
 }
 
@@ -47,6 +48,7 @@ func main() {
 	grade := flag.String("grade", "", "年级，如 2023")
 	docType := flag.String("doc-type", "", "文档类型过滤，如 培养方案")
 	status := flag.String("status", "approved", "文档状态过滤")
+	rewrite := flag.Bool("rewrite", true, "启用查询改写")
 	flag.Parse()
 
 	questions, err := loadQuestions(*file)
@@ -113,7 +115,7 @@ func main() {
 
 	reports := make([]modeReport, 0)
 	if !*jsonOut {
-		fmt.Printf("filter: %s\n", filterText)
+		fmt.Printf("filter: %s | rewrite=%v\n", filterText, *rewrite)
 	}
 	for _, group := range groups {
 		groupQuestions := filterQuestions(questions, group)
@@ -129,7 +131,7 @@ func main() {
 				warnf("模式 %s 不可用，已跳过：需要 embedding 和 Qdrant 都可用", mode)
 				continue
 			}
-			results, err := evaluateMode(ctx, ragSvc, mode, groupQuestions, *topK, filter)
+			results, err := evaluateMode(ctx, ragSvc, mode, groupQuestions, *topK, filter, *rewrite)
 			if err != nil {
 				if *modeFlag != "all" {
 					log.Fatalf("模式 %s 评测失败: %v", mode, err)
@@ -153,6 +155,7 @@ func main() {
 			File:      *file,
 			Generated: time.Now().Format(time.RFC3339),
 			Filter:    filterText,
+			Rewrite:   *rewrite,
 			Reports:   reports,
 		}, "", "  ")
 		if err != nil {
@@ -268,14 +271,20 @@ func setupEmbedding(ctx context.Context) (embedding.Embedder, *vector.Client) {
 	return embedder, client
 }
 
-func evaluateMode(ctx context.Context, svc *service.RAGService, mode string, questions []evalpkg.Question, topK int, filter service.RAGFilter) ([]evalpkg.Result, error) {
+func evaluateMode(ctx context.Context, svc *service.RAGService, mode string, questions []evalpkg.Question, topK int, filter service.RAGFilter, rewrite bool) ([]evalpkg.Result, error) {
 	results := make([]evalpkg.Result, 0, len(questions))
 	for _, q := range questions {
-		hits, err := search(ctx, svc, mode, q.Question, topK, filter)
+		query := q.Question
+		if rewrite {
+			query = service.RewriteQuery(query)
+		}
+		hits, err := search(ctx, svc, mode, query, topK, filter)
 		if err != nil {
 			return nil, fmt.Errorf("题目 %q: %w", q.Question, err)
 		}
-		results = append(results, evalpkg.Score(q, toEvalHits(hits), topK))
+		res := evalpkg.Score(q, toEvalHits(hits), topK)
+		res.RewrittenQuery = query
+		results = append(results, res)
 	}
 	return results, nil
 }
@@ -321,6 +330,9 @@ func printFailures(rep modeReport) {
 			continue
 		}
 		fmt.Printf("  [%s][%s] %s\n", rep.Group, rep.Mode, r.Question.Question)
+		if r.RewrittenQuery != "" && r.RewrittenQuery != r.Question.Question {
+			fmt.Printf("    rewritten: %s\n", r.RewrittenQuery)
+		}
 		fmt.Printf("    expected: %s\n", strings.Join(r.Question.ExpectedSections, " | "))
 		if r.FirstRank == 0 {
 			fmt.Println("    result: 未命中")

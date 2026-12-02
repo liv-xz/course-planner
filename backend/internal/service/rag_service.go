@@ -96,6 +96,7 @@ func (s *RAGService) Search(ctx context.Context, query string, filter RAGFilter)
 		return nil, nil
 	}
 	filter = filter.normalized()
+	query = RewriteQuery(query)
 	if s.embedder != nil && s.vector != nil {
 		hits, err := s.HybridSearch(ctx, query, s.topK(), filter)
 		if err == nil && len(hits) > 0 {

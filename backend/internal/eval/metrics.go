@@ -23,6 +23,7 @@ type Hit struct {
 // Result 单题评测结果。
 type Result struct {
 	Question        Question `json:"question"`
+	RewrittenQuery  string   `json:"rewritten_query,omitempty"`
 	Hits            []Hit    `json:"hits"`
 	FirstRank       int      `json:"first_rank"`
 	MatchedSections int      `json:"matched_sections"`

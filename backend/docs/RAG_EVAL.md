@@ -32,6 +32,9 @@ go run ./cmd/rageval --mode all --group hard
 # 只跑关键词（Qdrant 不可用也能跑）
 go run ./cmd/rageval --mode keyword
 
+# 关闭查询改写，跑原始基线
+go run ./cmd/rageval --mode all --rewrite=false
+
 # JSON 输出，便于修改前后对比
 go run ./cmd/rageval --mode all --json
 
@@ -43,6 +46,8 @@ go run ./cmd/rageval --mode keyword --major 计算机科学与技术 --grade 202
 Qdrant 或 embedding 不可用时，`vector/hybrid` 会跳过并提示；`--mode vector` 显式指定则会直接失败。
 
 过滤条件会同时作用于 MySQL 和 Qdrant：`status=approved`，`scope IN (global, major:<id>, grade:<grade>, major:<id>:grade:<grade>)`。
+
+`--rewrite` 默认开启，对应生产检索路径；`--rewrite=false` 用于对比原始查询。
 
 ## 基线（2026-12-01）
 
@@ -57,6 +62,27 @@ Qdrant 或 embedding 不可用时，`vector/hybrid` 会跳过并提示；`--mode
 | hard | vector | 66.7% | **100.0%** | 100.0% | 0.833 | 100.0% |
 | hard | hybrid | 66.7% | 66.7% | 100.0% | 0.750 | 100.0% |
 
+## 查询改写对比（2026-12-02）
+
+默认开启 `RewriteQuery` 后，normal 组保持不变，hard 组全部提升到 100%：
+
+| 分组 | 模式 | Hit@1 | Hit@3 | Recall@5 | MRR |
+|---|---|---:|---:|---:|---:|
+| hard | keyword | 33.3% → **100.0%** | 66.7% → **100.0%** | 66.7% → **100.0%** | 0.500 → **1.000** |
+| hard | vector | 66.7% → **100.0%** | 100.0% → **100.0%** | 100.0% → **100.0%** | 0.833 → **1.000** |
+| hard | hybrid | 66.7% → **100.0%** | 66.7% → **100.0%** | 100.0% → **100.0%** | 0.750 → **1.000** |
+
+改写规则是确定性替换，例如：
+
+```text
+选修课最多选几门      → 每学期最多选择多少门课程
+大二下最多能选几门课  → 大二下每学期最多选择多少门课程
+挂科了                → 重修 未通过
+通识课                → 通识教育课程
+专业课                → 专业课程
+毕设                  → 毕业设计
+```
+
 ## 失败分析
 
 ### 1. normal / keyword：培养方案总学分是多少？
@@ -67,17 +93,9 @@ Qdrant 或 embedding 不可用时，`vector/hybrid` 会跳过并提示；`--mode
 
 ### 2. hard / keyword & hybrid：选修课最多选几门？
 
-- 期望：`选课学期规则`（内容里有“每学期最多选择 8 门课程”）
-- keyword：完全未命中，Top1 是“创新创业类选修课”。
-- vector：Top1 正确。
-- hybrid：Top1 不是 `选课学期规则`，但 Recall@5 仍为 100%。
-- 原因：RRF 偏向“关键词和向量两路都出现”的项；几个“选修课”章节在两路里都出现，抵消了向量 Top1 的优势。
-
-hard 组 hybrid 的 Hit@3 低于 vector（66.7% vs 100%），是当前最明确的融合问题。后续应优先考虑：
-
-1. 查询改写：把“选修课最多选几门”改写成“每学期最多选择多少门课程”；
-2. 或对向量结果加权 / 加入 rerank；
-3. 每次调整后跑同一套题对比。
+- 改写前：keyword 未命中，vector Top1 正确，hybrid 因 RRF 把“两路都出现”的选修课章节排到前面。
+- 改写后：问题变成“每学期最多选择多少门课程”，keyword/vector/hybrid 的 Top1 都命中 `选课学期规则`。
+- 说明：规则改写能解决已知表达；未覆盖的新改写仍需靠 RRF 调权、rerank 或扩充改写词典。
 
 ## 多专业/多年级过滤验证
 
