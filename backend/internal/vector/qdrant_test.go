@@ -92,6 +92,36 @@ func TestQdrantEnsurePayloadIndexes(t *testing.T) {
 	}
 }
 
+func TestQdrantSearchFilter(t *testing.T) {
+	var body string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/points/search") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		body = string(b)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"result":[]}`))
+	}))
+	defer server.Close()
+
+	c := NewClient(config.Qdrant{BaseURL: server.URL, Collection: "test", TimeoutSeconds: 5})
+	_, err := c.SearchFiltered(context.Background(), []float64{0.1, 0.2}, 3, SearchFilter{
+		Scopes:  []string{"global", "major:1:grade:2023"},
+		DocType: "培养方案",
+		Status:  "approved",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"status"`, `"doc_type"`, `"scope"`, `"any"`, "global", "major:1:grade:2023"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("检索请求缺少 %s: %s", want, body)
+		}
+	}
+}
+
 func TestQdrantCountBySource(t *testing.T) {
 	var body string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

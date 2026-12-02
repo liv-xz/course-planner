@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -21,6 +22,44 @@ type RAGOptions struct {
 	Vector    *vector.Client
 }
 
+// RAGFilter 知识检索的适用范围。
+type RAGFilter struct {
+	MajorID int64
+	Grade   string
+	DocType string
+	Status  string
+}
+
+// Scopes 返回当前学生可命中的 scope 集合。
+func (f RAGFilter) Scopes() []string {
+	majorID := f.MajorID
+	grade := strings.TrimSpace(f.Grade)
+	if majorID <= 0 && grade == "" {
+		return nil
+	}
+	scopes := []string{"global"}
+	if majorID > 0 {
+		scopes = append(scopes, fmt.Sprintf("major:%d", majorID))
+	}
+	if grade != "" {
+		scopes = append(scopes, "grade:"+grade)
+	}
+	if majorID > 0 && grade != "" {
+		scopes = append(scopes, fmt.Sprintf("major:%d:grade:%s", majorID, grade))
+	}
+	return scopes
+}
+
+func (f RAGFilter) normalized() RAGFilter {
+	f.Grade = strings.TrimSpace(f.Grade)
+	f.DocType = strings.TrimSpace(f.DocType)
+	f.Status = strings.TrimSpace(f.Status)
+	if f.Status == "" {
+		f.Status = "approved"
+	}
+	return f
+}
+
 // RAGService 知识检索：关键词 + 向量混合，向量不可用时回退关键词
 type RAGService struct {
 	repo     *repository.KnowledgeChunkRepo
@@ -35,6 +74,9 @@ type RAGHit struct {
 	Source      string  `json:"source"`
 	Section     string  `json:"section,omitempty"`
 	SectionPath string  `json:"section_path,omitempty"`
+	Scope       string  `json:"scope,omitempty"`
+	DocType     string  `json:"doc_type,omitempty"`
+	Status      string  `json:"status,omitempty"`
 	Score       float64 `json:"score"`
 	ChunkID     uint64  `json:"chunk_id,omitempty"`
 	DocID       int64   `json:"doc_id,omitempty"`
@@ -49,17 +91,18 @@ func NewRAGService(repo *repository.KnowledgeChunkRepo, opts RAGOptions) *RAGSer
 	}
 }
 
-func (s *RAGService) Search(ctx context.Context, query string) ([]RAGHit, error) {
+func (s *RAGService) Search(ctx context.Context, query string, filter RAGFilter) ([]RAGHit, error) {
 	if !s.cfg.Enabled {
 		return nil, nil
 	}
+	filter = filter.normalized()
 	if s.embedder != nil && s.vector != nil {
-		hits, err := s.HybridSearch(ctx, query, s.topK())
+		hits, err := s.HybridSearch(ctx, query, s.topK(), filter)
 		if err == nil && len(hits) > 0 {
 			return hits, nil
 		}
 	}
-	return s.KeywordSearch(ctx, query, s.topK())
+	return s.KeywordSearch(ctx, query, s.topK(), filter)
 }
 
 func (s *RAGService) topK() int {
@@ -69,11 +112,14 @@ func (s *RAGService) topK() int {
 	return 4
 }
 
-func (s *RAGService) KeywordSearch(ctx context.Context, query string, topK int) ([]RAGHit, error) {
+func (s *RAGService) KeywordSearch(ctx context.Context, query string, topK int, filter RAGFilter) ([]RAGHit, error) {
 	if topK <= 0 {
 		topK = s.topK()
 	}
-	chunks, err := s.repo.ListAll(ctx)
+	filter = filter.normalized()
+	chunks, err := s.repo.ListFiltered(ctx, repository.ChunkFilter{
+		Scopes: filter.Scopes(), DocType: filter.DocType, Status: filter.Status,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +139,8 @@ func (s *RAGService) KeywordSearch(ctx context.Context, query string, topK int) 
 		}
 		hits = append(hits, RAGHit{
 			Title: c.Title, Content: c.Content, Source: source, Section: c.Title,
-			SectionPath: c.SectionPath, Score: score, ChunkID: uint64(c.ID), DocID: c.DocID,
+			SectionPath: c.SectionPath, Scope: c.Scope, DocType: c.DocType, Status: c.Status,
+			Score: score, ChunkID: uint64(c.ID), DocID: c.DocID,
 		})
 	}
 	sort.SliceStable(hits, func(i, j int) bool {
@@ -108,18 +155,21 @@ func (s *RAGService) KeywordSearch(ctx context.Context, query string, topK int) 
 	return hits, nil
 }
 
-func (s *RAGService) VectorSearch(ctx context.Context, query string, topK int) ([]RAGHit, error) {
+func (s *RAGService) VectorSearch(ctx context.Context, query string, topK int, filter RAGFilter) ([]RAGHit, error) {
 	if s.embedder == nil || s.vector == nil {
 		return nil, nil
 	}
 	if topK <= 0 {
 		topK = s.topK()
 	}
+	filter = filter.normalized()
 	vecs, err := s.embedder.Embed(ctx, []string{query})
 	if err != nil || len(vecs) == 0 {
 		return nil, err
 	}
-	found, err := s.vector.Search(ctx, vecs[0], topK)
+	found, err := s.vector.SearchFiltered(ctx, vecs[0], topK, vector.SearchFilter{
+		Scopes: filter.Scopes(), DocType: filter.DocType, Status: filter.Status,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -135,6 +185,9 @@ func (s *RAGService) VectorSearch(ctx context.Context, query string, topK int) (
 			Source:      payloadString(h.Payload, "source"),
 			Section:     payloadString(h.Payload, "section"),
 			SectionPath: payloadString(h.Payload, "section_path"),
+			Scope:       payloadString(h.Payload, "scope"),
+			DocType:     payloadString(h.Payload, "doc_type"),
+			Status:      payloadString(h.Payload, "status"),
 			Score:       h.Score,
 			ChunkID:     payloadUint64(h.Payload, "chunk_id"),
 			DocID:       int64(payloadUint64(h.Payload, "doc_id")),
@@ -143,12 +196,13 @@ func (s *RAGService) VectorSearch(ctx context.Context, query string, topK int) (
 	return hits, nil
 }
 
-func (s *RAGService) HybridSearch(ctx context.Context, query string, topK int) ([]RAGHit, error) {
+func (s *RAGService) HybridSearch(ctx context.Context, query string, topK int, filter RAGFilter) ([]RAGHit, error) {
 	if topK <= 0 {
 		topK = s.topK()
 	}
-	keywordHits, keywordErr := s.KeywordSearch(ctx, query, topK*2)
-	vectorHits, vectorErr := s.VectorSearch(ctx, query, topK*2)
+	filter = filter.normalized()
+	keywordHits, keywordErr := s.KeywordSearch(ctx, query, topK*2, filter)
+	vectorHits, vectorErr := s.VectorSearch(ctx, query, topK*2, filter)
 	if keywordErr != nil && vectorErr != nil {
 		return nil, keywordErr
 	}

@@ -34,9 +34,15 @@ go run ./cmd/rageval --mode keyword
 
 # JSON 输出，便于修改前后对比
 go run ./cmd/rageval --mode all --json
+
+# 按学生范围评测（专业/年级/文档类型/状态）
+go run ./cmd/rageval --mode all --major 计算机科学与技术 --grade 2023
+go run ./cmd/rageval --mode keyword --major 计算机科学与技术 --grade 2024
 ```
 
 Qdrant 或 embedding 不可用时，`vector/hybrid` 会跳过并提示；`--mode vector` 显式指定则会直接失败。
+
+过滤条件会同时作用于 MySQL 和 Qdrant：`status=approved`，`scope IN (global, major:<id>, grade:<grade>, major:<id>:grade:<grade>)`。
 
 ## 基线（2026-12-01）
 
@@ -72,6 +78,16 @@ hard 组 hybrid 的 Hit@3 低于 vector（66.7% vs 100%），是当前最明确�
 1. 查询改写：把“选修课最多选几门”改写成“每学期最多选择多少门课程”；
 2. 或对向量结果加权 / 加入 rerank；
 3. 每次调整后跑同一套题对比。
+
+## 多专业/多年级过滤验证
+
+使用临时数据验证了 scope 过滤：
+
+- 临时 `grade:2024` 文档：2023 过滤不召回，2024 过滤能命中；
+- 临时 `major:2`（软件工程）文档：2023/2024 过滤不召回，软工过滤能命中；
+- 全局 `选课规则.md` 在软工 2024 过滤下仍被包含；
+- keyword 和 hybrid 两种模式各 7 项检查，共 14 项全部通过；
+- 验证后已清理临时文档、临时专业和 Qdrant 向量，知识库恢复 22 个 chunk。
 
 ## 注意
 

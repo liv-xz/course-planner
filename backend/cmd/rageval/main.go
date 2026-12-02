@@ -16,6 +16,7 @@ import (
 	"sjqu-course-planner/internal/database"
 	"sjqu-course-planner/internal/embedding"
 	evalpkg "sjqu-course-planner/internal/eval"
+	"sjqu-course-planner/internal/model"
 	"sjqu-course-planner/internal/repository"
 	"sjqu-course-planner/internal/service"
 	"sjqu-course-planner/internal/vector"
@@ -31,6 +32,7 @@ type modeReport struct {
 type output struct {
 	File      string       `json:"file"`
 	Generated string       `json:"generated_at"`
+	Filter    string       `json:"filter"`
 	Reports   []modeReport `json:"reports"`
 }
 
@@ -41,6 +43,10 @@ func main() {
 	topK := flag.Int("topk", 5, "每个问题保留的检索结果数")
 	verbose := flag.Bool("verbose", false, "输出失败题和 Top 结果")
 	jsonOut := flag.Bool("json", false, "以 JSON 输出结果")
+	majorName := flag.String("major", "", "专业名称，如 计算机科学与技术")
+	grade := flag.String("grade", "", "年级，如 2023")
+	docType := flag.String("doc-type", "", "文档类型过滤，如 培养方案")
+	status := flag.String("status", "approved", "文档状态过滤")
 	flag.Parse()
 
 	questions, err := loadQuestions(*file)
@@ -66,6 +72,22 @@ func main() {
 	db.Logger = db.Logger.LogMode(logger.Warn)
 	ctx := context.Background()
 
+	var majorID int64
+	if strings.TrimSpace(*majorName) != "" {
+		var major model.Major
+		if err := db.WithContext(ctx).Where("name = ?", strings.TrimSpace(*majorName)).First(&major).Error; err != nil {
+			log.Fatalf("找不到专业 %q: %v", *majorName, err)
+		}
+		majorID = major.ID
+	}
+	filter := service.RAGFilter{
+		MajorID: majorID,
+		Grade:   strings.TrimSpace(*grade),
+		DocType: strings.TrimSpace(*docType),
+		Status:  strings.TrimSpace(*status),
+	}
+	filterText := formatFilter(filter, *majorName)
+
 	needVector := false
 	for _, mode := range modes {
 		if mode != "keyword" {
@@ -90,6 +112,9 @@ func main() {
 	}
 
 	reports := make([]modeReport, 0)
+	if !*jsonOut {
+		fmt.Printf("filter: %s\n", filterText)
+	}
 	for _, group := range groups {
 		groupQuestions := filterQuestions(questions, group)
 		if len(groupQuestions) == 0 {
@@ -104,7 +129,7 @@ func main() {
 				warnf("模式 %s 不可用，已跳过：需要 embedding 和 Qdrant 都可用", mode)
 				continue
 			}
-			results, err := evaluateMode(ctx, ragSvc, mode, groupQuestions, *topK)
+			results, err := evaluateMode(ctx, ragSvc, mode, groupQuestions, *topK, filter)
 			if err != nil {
 				if *modeFlag != "all" {
 					log.Fatalf("模式 %s 评测失败: %v", mode, err)
@@ -127,6 +152,7 @@ func main() {
 		data, err := json.MarshalIndent(output{
 			File:      *file,
 			Generated: time.Now().Format(time.RFC3339),
+			Filter:    filterText,
 			Reports:   reports,
 		}, "", "  ")
 		if err != nil {
@@ -139,6 +165,19 @@ func main() {
 	if len(reports) == 0 {
 		log.Fatal("没有产生任何评测结果")
 	}
+}
+
+func formatFilter(filter service.RAGFilter, majorName string) string {
+	name := strings.TrimSpace(majorName)
+	if name == "" {
+		name = "-"
+	}
+	status := filter.Status
+	if status == "" {
+		status = "approved"
+	}
+	return fmt.Sprintf("major=%s(id=%d) grade=%s doc_type=%s status=%s",
+		name, filter.MajorID, filter.Grade, filter.DocType, status)
 }
 
 func loadQuestions(path string) ([]evalpkg.Question, error) {
@@ -229,10 +268,10 @@ func setupEmbedding(ctx context.Context) (embedding.Embedder, *vector.Client) {
 	return embedder, client
 }
 
-func evaluateMode(ctx context.Context, svc *service.RAGService, mode string, questions []evalpkg.Question, topK int) ([]evalpkg.Result, error) {
+func evaluateMode(ctx context.Context, svc *service.RAGService, mode string, questions []evalpkg.Question, topK int, filter service.RAGFilter) ([]evalpkg.Result, error) {
 	results := make([]evalpkg.Result, 0, len(questions))
 	for _, q := range questions {
-		hits, err := search(ctx, svc, mode, q.Question, topK)
+		hits, err := search(ctx, svc, mode, q.Question, topK, filter)
 		if err != nil {
 			return nil, fmt.Errorf("题目 %q: %w", q.Question, err)
 		}
@@ -241,14 +280,14 @@ func evaluateMode(ctx context.Context, svc *service.RAGService, mode string, que
 	return results, nil
 }
 
-func search(ctx context.Context, svc *service.RAGService, mode, query string, topK int) ([]service.RAGHit, error) {
+func search(ctx context.Context, svc *service.RAGService, mode, query string, topK int, filter service.RAGFilter) ([]service.RAGHit, error) {
 	switch mode {
 	case "keyword":
-		return svc.KeywordSearch(ctx, query, topK)
+		return svc.KeywordSearch(ctx, query, topK, filter)
 	case "vector":
-		return svc.VectorSearch(ctx, query, topK)
+		return svc.VectorSearch(ctx, query, topK, filter)
 	case "hybrid":
-		return svc.HybridSearch(ctx, query, topK)
+		return svc.HybridSearch(ctx, query, topK, filter)
 	default:
 		return nil, fmt.Errorf("未知模式: %s", mode)
 	}

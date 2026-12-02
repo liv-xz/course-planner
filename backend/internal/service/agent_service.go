@@ -88,7 +88,7 @@ func (s *AgentService) run(ctx context.Context, userID, sessionID int64, input s
 	if err != nil {
 		return "", err
 	}
-	ragHits, _ := s.rag.Search(ctx, input)
+	ragHits, _ := s.rag.Search(ctx, input, s.ragFilter(ctx, userID))
 	system := s.cfg.SystemPrompt
 	if system == "" {
 		system = "你是上海建桥学院选课规划助手。学分、先修、开课学期以工具返回为准，不得编造。"
@@ -171,7 +171,7 @@ func (s *AgentService) run(ctx context.Context, userID, sessionID int64, input s
 func (s *AgentService) fallbackAnswer(ctx context.Context, userID int64, input string, emit EmitFunc, cause error) string {
 	_ = cause
 	var b strings.Builder
-	ragHits, _ := s.rag.Search(ctx, input)
+	ragHits, _ := s.rag.Search(ctx, input, s.ragFilter(ctx, userID))
 	needAudit := strings.Contains(input, "学分") || strings.Contains(input, "缺口") || strings.Contains(input, "差")
 	needRec := strings.Contains(input, "推荐") || strings.Contains(input, "选课") || strings.Contains(input, "下学期") || strings.Contains(input, "课程")
 	if needAudit || (!needRec && len(ragHits) == 0) {
@@ -273,7 +273,7 @@ func (s *AgentService) executeTool(ctx context.Context, userID int64, name, args
 		if in.Query == "" {
 			in.Query = args
 		}
-		return s.rag.Search(ctx, in.Query)
+		return s.rag.Search(ctx, in.Query, s.ragFilter(ctx, userID))
 	case "validate_recommendation_list":
 		var in struct {
 			CourseCodes []string `json:"course_codes"`
@@ -539,6 +539,14 @@ func agentTools() []llm.Tool {
 			"course_ids":   map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "课程 ID 列表"},
 		})),
 	}
+}
+
+func (s *AgentService) ragFilter(ctx context.Context, userID int64) RAGFilter {
+	filter, err := s.studentSvc.RAGFilter(ctx, userID)
+	if err != nil {
+		return RAGFilter{Status: "approved"}
+	}
+	return filter
 }
 
 // ragCitation 生成可追溯的来源标签：文件名 > 章节路径。

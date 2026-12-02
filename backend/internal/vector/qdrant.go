@@ -241,7 +241,44 @@ func (c *Client) Upsert(ctx context.Context, points []Point) error {
 	return nil
 }
 
+// SearchFilter 知识检索的过滤条件。
+type SearchFilter struct {
+	Scopes  []string
+	DocType string
+	Status  string
+}
+
+func (f SearchFilter) qdrantFilter() map[string]any {
+	must := make([]any, 0, 3)
+	if f.Status != "" {
+		must = append(must, map[string]any{
+			"key":   "status",
+			"match": map[string]any{"value": f.Status},
+		})
+	}
+	if f.DocType != "" {
+		must = append(must, map[string]any{
+			"key":   "doc_type",
+			"match": map[string]any{"value": f.DocType},
+		})
+	}
+	if len(f.Scopes) > 0 {
+		must = append(must, map[string]any{
+			"key":   "scope",
+			"match": map[string]any{"any": f.Scopes},
+		})
+	}
+	if len(must) == 0 {
+		return nil
+	}
+	return map[string]any{"must": must}
+}
+
 func (c *Client) Search(ctx context.Context, vector []float64, topK int) ([]SearchHit, error) {
+	return c.SearchFiltered(ctx, vector, topK, SearchFilter{})
+}
+
+func (c *Client) SearchFiltered(ctx context.Context, vector []float64, topK int, filter SearchFilter) ([]SearchHit, error) {
 	if topK <= 0 {
 		topK = 5
 	}
@@ -249,6 +286,9 @@ func (c *Client) Search(ctx context.Context, vector []float64, topK int) ([]Sear
 		"vector":       vector,
 		"limit":        topK,
 		"with_payload": true,
+	}
+	if f := filter.qdrantFilter(); f != nil {
+		body["filter"] = f
 	}
 	status, raw, err := c.do(ctx, http.MethodPost, "/collections/"+c.collection+"/points/search", body)
 	if err != nil {

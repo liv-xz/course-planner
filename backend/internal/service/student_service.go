@@ -68,6 +68,15 @@ func (s *StudentService) MyRecords(ctx context.Context, userID int64) ([]dto.Rec
 	return out, nil
 }
 
+// RAGFilter 当前学生的知识检索范围。
+func (s *StudentService) RAGFilter(ctx context.Context, userID int64) (RAGFilter, error) {
+	profile, err := s.profileRepo.GetByUserID(ctx, userID)
+	if err != nil {
+		return RAGFilter{}, ErrStudentProfileNotFound
+	}
+	return RAGFilter{MajorID: profile.MajorID, Grade: profile.Grade, Status: "approved"}, nil
+}
+
 // MyAudit 我的学分审核（实时计算，不落库）
 func (s *StudentService) MyAudit(ctx context.Context, userID int64) (*dto.AuditResponse, error) {
 	profile, err := s.profileRepo.GetByUserID(ctx, userID)

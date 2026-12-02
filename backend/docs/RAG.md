@@ -100,7 +100,7 @@ docker run -p 6333:6333 qdrant/qdrant
 - Qdrant 写入失败时，MySQL 已提交的数据保留，命令返回失败退出码，修复后重跑即可。
 - 向量成功后才写入 `embedding_model / embedding_dimension / vector_id`；跳过或失败时保持空值。
 - Qdrant payload 包含 `chunk_id / doc_id / doc_title / title / section / section_path / category / content / source / keywords`，以及 `major_id / grade / scope / doc_type / status / plan_id`。
-- 本次只写入元数据，**检索过滤尚未启用**；检索仍会返回全部文档，线上过滤是后续步骤。
+- 检索已按学生专业/年级和 `status=approved` 过滤；全局规则通过 `scope=global` 自动包含。
 
 ### 文档元数据 manifest
 
@@ -137,6 +137,29 @@ docker run -p 6333:6333 qdrant/qdrant
 - `status` 只允许 `approved` / `draft`；
 - 修改 manifest 会影响 `meta_hash`，下次 ingest 会自动更新该文档。
 - 默认清单路径是 `docs/knowledge/manifest.json`，可用 `--manifest` 指定其他文件。
+
+### 线上检索过滤
+
+检索入口 `RAGService.Search` 接收 `RAGFilter`：
+
+```text
+MajorID + Grade + DocType + Status
+```
+
+学生 2023 级计算机（major_id=1）会生成 scope：
+
+```text
+global
+major:1
+grade:2023
+major:1:grade:2023
+```
+
+- MySQL 关键词检索：`status = approved AND scope IN (...)`
+- Qdrant 向量检索：`status` / `doc_type` 必须匹配，`scope match any`
+- 全局规则（`scope=global`）始终包含
+- 其他专业、其他年级的方案会被排除
+- Agent 从当前登录学生的 `student_profile` 自动生成过滤条件；没有档案时只按 `approved` 过滤
 
 ### 常用命令
 
@@ -180,6 +203,9 @@ go run ./cmd/ingest --max 400 --overlap 80
 ```bash
 cd backend
 go run ./cmd/rageval --mode all --verbose
+
+# 按学生范围评测
+go run ./cmd/rageval --mode all --major 计算机科学与技术 --grade 2023
 ```
 
 评测集、指标定义和 BGE-M3 基线见 [RAG_EVAL.md](RAG_EVAL.md)。
